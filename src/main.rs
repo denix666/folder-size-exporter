@@ -1,8 +1,9 @@
-use std::{net::{SocketAddr, Ipv4Addr}, fs::File, io::{BufReader, BufRead}, process::Command};
+use std::{net::{SocketAddr, Ipv4Addr}, fs::File, io::{BufReader, BufRead}};
 use axum::{Router, routing::get};
 use serde::{Serialize, Deserialize};
 use minijinja::render;
 use std::io::Write;
+use gethostname::gethostname;
 
 /// Template for metric
 const HTML_TEMPLATE: &'static str = r#"
@@ -21,7 +22,7 @@ const DEFAULT_CONFIG: &'static str = r#"
     ]
 }"#;
 
-const LOOP_INTERVAL: u64 = 60; 
+const LOOP_INTERVAL: u64 = 60;
 const METRICS_FILE: &str = "/tmp/folder-size-exporter.tmp";
 
 /// Metrics structure
@@ -38,28 +39,26 @@ struct ConfigValues {
     folders: Vec<String>,
 }
 
-fn get_dir_size(path: &String) -> String {
-    let cmd = format!("du -s {} | cut -f1", path);
-    match Command::new("bash").arg("-c").arg(cmd).output() {
-        Ok(o) => {
-            return String::from_utf8(o.stdout).unwrap().strip_suffix("\n").unwrap().to_string()
-        },
-        Err(_) => {
-            return "0".to_string()
-        },
-    };
+fn get_dir_size<P: AsRef<std::path::Path>>(path: P) -> u64 {
+    let mut total_size = 0;
+
+    if let Ok(entries) = std::fs::read_dir(path) {
+        for entry in entries.flatten() {
+            let metadata = entry.metadata().ok();
+            if let Some(md) = metadata {
+                if md.is_dir() {
+                    total_size += get_dir_size(entry.path());
+                } else {
+                    total_size += md.len();
+                }
+            }
+        }
+    }
+    total_size
 }
 
 fn get_hostname() -> String {
-    let cmd = format!("hostname");
-    match Command::new("bash").arg("-c").arg(cmd).output() {
-        Ok(o) => {
-            return String::from_utf8(o.stdout).unwrap().strip_suffix("\n").unwrap().to_string()
-        },
-        Err(_) => {
-            return "noname".to_string()
-        },
-    };
+    gethostname().into_string().unwrap_or_else(|_| "noname".to_string())
 }
 
 fn calculate_folders_size_and_create_metrics(folders: Vec<String>, instanse_name: String) {
@@ -71,7 +70,7 @@ fn calculate_folders_size_and_create_metrics(folders: Vec<String>, instanse_name
                 let size = get_dir_size(folder);
                 let metric = format!("folder_size{{host=\"{}\", folder=\"{}\"}} {}", instanse_name, folder, size);
                 collected_metrics.push(Metrics {
-                    body: (metric), 
+                    body: (metric),
                 });
             }
         }
@@ -107,7 +106,7 @@ async fn render_metrics() -> String {
             println!("Error! {}", e);
         },
     }
-    
+
     let contents = render!(HTML_TEMPLATE, metrics => metrics_vec);
     return contents
 }
